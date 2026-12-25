@@ -1,63 +1,125 @@
-/*
- * ENGINE · the signal: what makes your racer move.
- * Implements the strategy described by the member:
- *   • High‑volatility regime: 20‑period ATR > 2 % of price.
- *   • Momentum regime: 14‑period RSI rising above 60.
- *   • Low‑volatility regime: 20‑period ATR < 1 % of price.
- *   • Momentum regime: 14‑period RSI falling below 40.
- * When the bullish conditions are true the signal is a long bias, when the bearish
- * conditions are true the signal is a short bias, otherwise flat.
- */
 import type { Snapshot } from "./racer.js";
 import type { Regime } from "./regime.js";
 
-export type Signal = { bias: "long" | "short" | "flat"; strength: number; reason: string };
+export type Signal = {
+  bias: "long" | "short" | "flat";
+  strength: number;
+  reason: string;
+};
 
-/**
- * Produce a trading signal based on the current snapshot and the computed regime.
- * Returns a strong long or short signal when the appropriate conditions are met,
- * otherwise a flat signal with an explanation.
- */
-export function signal(snap: Snapshot, regime: Regime): Signal {
-  const lastClose = snap.candles[snap.candles.length - 1].c;
+function ema(values: number[], period: number): number {
+  if (values.length < period) return 0;
 
-  // Bullish conditions
-  const volBull = regime.atr !== undefined && regime.atr > 0.02 * lastClose;
-  const rsiBull =
-    regime.rsi !== undefined &&
-    regime.rsi > 60 &&
-    (regime.prevRsi === undefined || regime.rsi > regime.prevRsi);
+  const k = 2 / (period + 1);
+  let result = values[0];
 
-  // Bearish conditions (newly added)
-  const volBear = regime.atr !== undefined && regime.atr < 0.01 * lastClose;
-  const rsiBear =
-    regime.rsi !== undefined &&
-    regime.rsi < 40 &&
-    (regime.prevRsi === undefined || regime.rsi < regime.prevRsi);
+  for (let i = 1; i < values.length; i++) {
+    result = values[i] * k + result * (1 - k);
+  }
 
-  if (volBull && rsiBull) {
+  return result;
+}
+
+function calculateRsi(values: number[], period = 14): number {
+  if (values.length <= period) return 50;
+
+  let gains = 0;
+  let losses = 0;
+
+  for (let i = values.length - period; i < values.length; i++) {
+    const change = values[i] - values[i - 1];
+
+    if (change > 0) gains += change;
+    else losses -= change;
+  }
+
+  if (losses === 0) return 100;
+
+  const rs = gains / losses;
+  return 100 - 100 / (1 + rs);
+}
+
+export function signal(
+  snap: Snapshot,
+  regime: Regime
+): Signal {
+  const candles = snap.candles;
+
+  if (candles.length < 30) {
+    return {
+      bias: "flat",
+      strength: 0,
+      reason: "Not enough candles."
+    };
+  }
+
+  const closes = candles.map(c => c.c);
+  const price = closes[closes.length - 1];
+
+  const ema8 = ema(closes.slice(-40), 8);
+  const ema21 = ema(closes.slice(-40), 21);
+
+  const rsi = calculateRsi(closes, 14);
+
+  const previousPrice = closes[closes.length - 4];
+  const momentum = price - previousPrice;
+
+  if (
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    !Number.isFinite(ema8) ||
+    !Number.isFinite(ema21)
+  ) {
+    return {
+      bias: "flat",
+      strength: 0,
+      reason: "Invalid market data."
+    };
+  }
+
+  // LONG: short-term trend is above long-term trend.
+  if (
+    ema8 > ema21 &&
+    price > ema8 &&
+    rsi >= 52 &&
+    rsi <= 72 &&
+    momentum > 0
+  ) {
+    const strength = Math.min(
+      0.85,
+      0.55 + Math.abs(ema8 - ema21) / price * 20
+    );
+
     return {
       bias: "long",
-      strength: 1,
-      reason: `High volatility (ATR ${regime.atr.toFixed(2)} > 2% of price) and RSI rising above 60 (${regime.rsi.toFixed(1)}).`,
+      strength,
+      reason: "EMA8 above EMA21, RSI " + rsi.toFixed(1) + ", upward momentum. Regime: " + regime + "."
     };
   }
 
-  if (volBear && rsiBear) {
+  // SHORT: short-term trend is below long-term trend.
+  if (
+    ema8 < ema21 &&
+    price < ema8 &&
+    rsi >= 28 &&
+    rsi <= 48 &&
+    momentum < 0
+  ) {
+    const strength = Math.min(
+      0.85,
+      0.55 + Math.abs(ema21 - ema8) / price * 20
+    );
+
     return {
       bias: "short",
-      strength: 1,
-      reason: `Low volatility (ATR ${regime.atr.toFixed(2)} < 1% of price) and RSI falling below 40 (${regime.rsi.toFixed(1)}).`,
+      strength,
+      reason: "EMA8 below EMA21, RSI " + rsi.toFixed(1) + ", downward momentum. Regime: " + regime + "."
     };
   }
 
-  // No clear edge – stay flat and explain which condition failed.
-  const reasons: string[] = [];
-  if (!volBull && !volBear) reasons.push(`ATR ${regime.atr?.toFixed(2) ?? "n/a"} not in bullish (>2%) or bearish (<1%) range for price ${lastClose.toFixed(2)}`);
-  if (!rsiBull && !rsiBear) reasons.push(`RSI ${regime.rsi?.toFixed(1) ?? "n/a"} not in bullish (>60) or bearish (<40) zone`);
   return {
     bias: "flat",
     strength: 0,
-    reason: `No clear edge: ${reasons.join("; ")}.`,
+    reason: "No confirmed trend. RSI " + rsi.toFixed(1) + ", regime " + regime + "."
   };
 }
