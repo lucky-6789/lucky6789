@@ -1,61 +1,36 @@
-/*
- * BRAKES · position size, stop and take‑profit.
- * The size is calculated from the 20‑period ATR so that each trade risks the same
- * share of capital (2 % of equity).  The stop‑loss is 1.5 × ATR below the entry
- * and the take‑profit is 2 × ATR above the entry.  If the daily loss limit has
- * been reached the function returns a size of 0 so that no new trade is placed.
+/* Position target in multiples of equity, not coin quantity.
+ * 0.20x base at 1.2% ATR / price and neutral conviction.
+ * Stop/take are advisory; the current Arena target API sends neither.
  */
 import type { Snapshot } from "./racer.js";
 import type { Signal } from "./signal.js";
 
-/**
- * Calculate the 20‑period ATR from the most recent candles.
- * ATR is the average of the true‑range of each candle.
- */
+export const BASE_TARGET = 0.20;
+export const MAX_TARGET = 1.00;
+
 function atr20(candles: Snapshot["candles"]): number {
-  const len = candles.length;
-  if (len < 20) return 0;
+  if (candles.length < 21) return 0;
   let sum = 0;
-  for (let i = len - 20; i < len; i++) {
-    const c = candles[i];
-    const tr = Math.max(c.h - c.l, Math.abs(c.h - candles[i - 1].c), Math.abs(c.l - candles[i - 1].c));
-    sum += tr;
+  for (let i = candles.length - 20; i < candles.length; i++) {
+    const c = candles[i], p = candles[i-1];
+    sum += Math.max(c.h-c.l, Math.abs(c.h-p.c), Math.abs(c.l-p.c));
   }
-  return sum / 20;
+  return sum/20;
 }
 
-/**
- * Size and stops for a trade.
- * @param snap   the market snapshot
- * @param sig    the signal (bias and other info)
- * @param dailyLossRemaining  how many dollars of loss are still allowed for the day
- * @returns      size, stop and take values
- */
-export function sizeAndStops(
-  snap: Snapshot,
-  sig: Signal,
-  dailyLossRemaining: number = Infinity,
-): { size: number; stop: number; take: number } {
-  const last = snap.candles[snap.candles.length - 1].c;
-  const dir = sig.bias === "long" ? 1 : -1;
-
-  // if we have already hit the daily loss limit, do not trade
-  if (dailyLossRemaining <= 0) {
-    return { size: 0, stop: 0, take: 0 };
-  }
-
+export function sizeAndStops(snap: Snapshot, sig: Signal, dailyLossRemaining = Infinity):
+  { size: number; stop: number; take: number } {
+  const empty = {size:0,stop:0,take:0};
+  if (sig.bias === "flat" || dailyLossRemaining <= 0 ||
+      !Number.isFinite(sig.strength) || snap.candles.length < 21) return empty;
+  const last = snap.candles.at(-1)!.c;
   const atr = atr20(snap.candles);
-  if (atr === 0) {
-    return { size: 0, stop: 0, take: 0 };
-  }
-
-  // risk 2 % of equity per trade; assume equity is 100 tUSDC for simplicity
-  const equity = 100;
-  const riskShare = 0.02;
-  const size = (equity * riskShare) / atr;
-
-  const stop = last - 1.5 * atr * dir;
-  const take = last + 2 * atr * dir;
-
-  return { size, stop, take };
+  if (!(last>0) || !(atr>0) || !Number.isFinite(atr)) return empty;
+  const atrPct = atr / last;
+  const strength = Math.max(0, Math.min(1,sig.strength));
+  const conviction = 0.75 + 0.5*strength;
+  const raw = BASE_TARGET * conviction * (0.012/atrPct);
+  const size = Math.max(0, Math.min(MAX_TARGET, raw));
+  const dir = sig.bias === "long" ? 1 : -1;
+  return {size,stop:last-1.5*atr*dir,take:last+2*atr*dir};
 }
