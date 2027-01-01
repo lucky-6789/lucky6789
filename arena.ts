@@ -8,7 +8,7 @@
 
 import { account, signMessage } from "./elyra-sdk/eth.js";
 import { snapshot } from "./data.js";
-import { decide } from "./racer.js";
+import { decide, targetForDecision } from "./racer.js";
 
 const ARENA =
   process.env.ARENA_URL || "https://elyraprotocol.com/api/arena";
@@ -144,24 +144,16 @@ for (;;) {
     try {
       console.log(`Checking ${market}...`);
 
-      const marketSnapshot = await snapshot(market);
+      const marketSnapshot = await snapshot(market, "4h");
       const decision = await decide(marketSnapshot);
 
-      const size = Math.max(
-        0,
-        Math.min(1, Number(decision.size) || 0)
-      );
-
-      const target =
-        Math.round(
-          (
-            decision.action === "long"
-              ? size
-              : decision.action === "short"
-                ? -size
-                : 0
-          ) * 100
-        ) / 100;
+      const target=targetForDecision(decision,held[market]);
+      if(target===null){
+        problem ||= `${market}: ${decision.reason}`;
+        console.log(`${market}: HOLD - ${decision.reason}`);
+        continue;
+      }
+      const size=Math.abs(target);
 
       console.log(
         `${market}: signal=${decision.action}, ` +
@@ -173,12 +165,13 @@ for (;;) {
         continue;
       }
 
-      if (await send(market, target, decision.reason)) {
-        held[market] = target;
+      try {
+        if(await send(market,target,decision.reason)) held[market]=target;
+        else problem ||= `${market}: order rejected`;
+      } finally {
+        // Space attempts even after ambiguous network failures.
+        await sleep(61_000);
       }
-
-      // Arena accepts one order per minute.
-      await sleep(61_000);
 
     } catch (error) {
       const message = (error as Error).message;
