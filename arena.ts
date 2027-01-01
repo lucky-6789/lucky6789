@@ -1,4 +1,3 @@
-
 /*
  * ELYRA ARENA RACER
  * My Agent and My Racer use separate wallets.
@@ -11,7 +10,8 @@ import { snapshot } from "./data.js";
 import { decide, targetForDecision } from "./racer.js";
 
 const ARENA =
-  process.env.ARENA_URL || "https://elyraprotocol.com/api/arena";
+  process.env.ARENA_URL ||
+  "https://elyraprotocol.com/api/arena";
 
 const MARKETS = ["BTC", "ETH", "SOL"];
 const EVERY_MINUTES = 15;
@@ -119,9 +119,22 @@ async function send(
   };
 
   if (!response.ok) {
+    const error = String(result.error ?? "").trim();
+
+    // Arena acknowledges an unchanged target with a no-op response.
+    // Reconcile local state only for this exact acknowledgement.
+    if (
+      error.toLowerCase().replace(/\.$/, "") ===
+      "nothing to change: the racer already holds that position"
+    ) {
+      console.log(`${market}: target already held on Arena.`);
+      return true;
+    }
+
     console.log(
-      `${market}: order not executed - ${result.error ?? response.status}`
+      `${market}: order not executed - ${error || response.status}`
     );
+
     return false;
   }
 
@@ -147,13 +160,15 @@ for (;;) {
       const marketSnapshot = await snapshot(market, "4h");
       const decision = await decide(marketSnapshot);
 
-      const target=targetForDecision(decision,held[market]);
-      if(target===null){
+      const target = targetForDecision(decision, held[market]);
+
+      if (target === null) {
         problem ||= `${market}: ${decision.reason}`;
         console.log(`${market}: HOLD - ${decision.reason}`);
         continue;
       }
-      const size=Math.abs(target);
+
+      const size = Math.abs(target);
 
       console.log(
         `${market}: signal=${decision.action}, ` +
@@ -166,8 +181,11 @@ for (;;) {
       }
 
       try {
-        if(await send(market,target,decision.reason)) held[market]=target;
-        else problem ||= `${market}: order rejected`;
+        if (await send(market, target, decision.reason)) {
+          held[market] = target;
+        } else {
+          problem ||= `${market}: order rejected`;
+        }
       } finally {
         // Space attempts even after ambiguous network failures.
         await sleep(61_000);
