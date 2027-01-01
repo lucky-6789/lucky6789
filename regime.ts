@@ -5,7 +5,7 @@
  *   • 20‑period ATR – the average true‑range of the last 20 candles.
  *   • 14‑period RSI – the relative strength index of the last 14 candles.
  * A market is considered *volatile* when the ATR is larger than 2 % of the
- * current price **and** the RSI is rising above 60.  If the RSI is above 70
+ * current price **and** the RSI is above 60.  If the RSI is above 70
  * (or below 30) the market is considered *trending*.  All other cases are
  * treated as *ranging*.
  */
@@ -21,7 +21,7 @@ export type Regime = "trending" | "ranging" | "volatile" | "unknown";
  *   • previous close – current low
  */
 function atr(candles: Snapshot["candles"], period = 20): number {
-  if (candles.length < period) return 0;
+  if (candles.length < period + 1) return 0;
   const trs: number[] = [];
   for (let i = 1; i < candles.length; i++) {
     const c = candles[i];
@@ -39,18 +39,13 @@ function atr(candles: Snapshot["candles"], period = 20): number {
  */
 function rsi(candles: Snapshot["candles"], period = 14): number {
   if (candles.length < period + 1) return 50; // neutral when insufficient data
-  const gains: number[] = [];
-  const losses: number[] = [];
-  for (let i = 1; i < candles.length; i++) {
-    const change = candles[i].c - candles[i - 1].c;
-    if (change > 0) gains.push(change);
-    else losses.push(-change);
+  let gains=0, losses=0;
+  for(let i=candles.length-period;i<candles.length;i++){
+    const change=candles[i].c-candles[i-1].c;
+    if(change>0) gains+=change; else losses-=change;
   }
-  const recentGains = gains.slice(-period);
-  const recentLosses = losses.slice(-period);
-  const avgGain = recentGains.reduce((a, b) => a + b, 0) / period;
-  const avgLoss = recentLosses.reduce((a, b) => a + b, 0) / period;
-  if (avgLoss === 0) return 100;
+  const avgGain=gains/period, avgLoss=losses/period;
+  if(avgLoss===0) return avgGain>0?100:50;
   const rs = avgGain / avgLoss;
   return 100 - 100 / (1 + rs);
 }
@@ -63,7 +58,7 @@ export function regimeOf(snap: Snapshot): Regime {
   const atrVal = atr(candles, 20);
   const rsiVal = rsi(candles, 14);
 
-  // Volatile: ATR > 2 % of price AND RSI rising above 60
+  // Volatile: ATR > 2 % of price AND RSI above 60
   if (atrVal > 0.02 * lastClose && rsiVal > 60) return "volatile";
 
   // Trending: RSI high or low
